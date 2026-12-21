@@ -1,0 +1,67 @@
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model opportunities {
+  id               Int       @id @default(autoincrement())
+  title            String    @db.VarChar(255)
+  description      String
+  organization     String    @db.VarChar(255)
+  type             String    @db.VarChar(100)
+  location         String?   @db.VarChar(255)
+  application_link String?
+  deadline         DateTime? @db.Date
+  status           String?   @default("pending") @db.VarChar(20)
+  created_at       DateTime? @default(now()) @db.Timestamp(6)
+  updated_at       DateTime? @default(now()) @db.Timestamp(6)
+}
+
+model opportunity_categories {
+  id          Int     @id @default(autoincrement())
+  name        String  @unique @db.VarChar(100)
+  description String?
+}
+
+model saved_opportunities {
+  id             Int       @id @default(autoincrement())
+  user_id        Int
+  opportunity_id String    @db.VarChar(100)
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  users          users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, opportunity_id])
+}
+
+model users {
+  id                  Int                   @id @default(autoincrement())
+  full_name           String                @db.VarChar(150)
+  email               String                @unique @db.VarChar(255)
+  password_hash       String
+  role                String?               @default("user") @db.VarChar(20)
+  created_at          DateTime?             @default(now()) @db.Timestamp(6)
+  saved_opportunities saved_opportunities[]
+  userProfile         UserProfile?
+}
+
+model UserProfile {
+  id        Int       @id @default(autoincrement())
+  userId    Int       @unique @map("user_id")
+  phone     String?   @db.VarChar(20)
+  location  String?   @db.VarChar(255)
+  bio       String?
+  linkedin  String?
+  github    String?
+  portfolio String?
+  createdAt DateTime? @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt DateTime? @default(now()) @map("updated_at") @db.Timestamp(6)
+
+  user users @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}

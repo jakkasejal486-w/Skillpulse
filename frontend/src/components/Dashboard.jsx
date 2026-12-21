@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   LayoutDashboard, Compass, Briefcase, Brain, Target, Building2,
@@ -13,6 +13,7 @@ import {
 const SIDEBAR_ITEMS = [
   { id: 'overview',       label: 'Overview',            icon: LayoutDashboard, color: '#FF2D78', badge: null },
   { id: 'opportunities',  label: 'Opportunities',       icon: Compass,         color: '#00E5FF', badge: '1.4K' },
+  { id: 'saved-opportunities', label: 'Saved Opportunities', icon: Bookmark, color: '#FF2D78', badge: null },
   { id: 'future-jobs',    label: 'Future Jobs',         icon: Briefcase,       color: '#9C27F4', badge: 'AI Predict' },
   { id: 'career-intel',   label: 'Career Intelligence', icon: Brain,           color: '#FF2D78', badge: null },
   { id: 'skill-gap',      label: 'Skill Gap',           icon: Target,          color: '#FF9E00', badge: '74% Match' },
@@ -29,20 +30,155 @@ const SIDEBAR_ITEMS = [
 ]
 
 export default function Dashboard({ onNavigate }) {
+  const [currentUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('user')) || {}
+    } catch {
+      return {}
+    }
+  })
+  const userName = currentUser.fullName || 'User'
+  const userEmail = currentUser.email || ''
+  const userInitials = userName.split(' ').filter(Boolean).map(part => part[0]).join('').slice(0, 2).toUpperCase() || 'U'
+
+  const handleLogout = () => {
+    localStorage.removeItem('token')
+    localStorage.removeItem('user')
+    if (onNavigate) onNavigate('landing')
+  }
+
   const [activeTab, setActiveTab] = useState('overview')
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [showNotifications, setShowNotifications] = useState(false)
   const [showProfileMenu, setShowProfileMenu] = useState(false)
-  const [savedItems, setSavedItems] = useState(new Set(['opp-1', 'hack-1']))
+  // Bookmark state is loaded from PostgreSQL through the backend API.
+  const [savedItems, setSavedItems] = useState(new Set())
+  const [savedOpportunities, setSavedOpportunities] = useState([])
+  const [savedLoading, setSavedLoading] = useState(false)
+  const [savedError, setSavedError] = useState('')
+  const [bookmarkError, setBookmarkError] = useState('')
+  const [savingIds, setSavingIds] = useState(new Set())
+  const [opportunities, setOpportunities] = useState([])
+  const [opportunitiesLoading, setOpportunitiesLoading] = useState(true)
+  const [opportunitiesError, setOpportunitiesError] = useState('')
 
-  const toggleSave = (id) => {
-    setSavedItems(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const API_BASE = 'http://localhost:5000'
+
+  const fetchOpportunities = async () => {
+    try {
+      setOpportunitiesLoading(true)
+      setOpportunitiesError('')
+      const response = await fetch(`${API_BASE}/api/opportunities`)
+      const result = await response.json()
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || 'Unable to load opportunities')
+      }
+      const rows = Array.isArray(result.data) ? result.data :
+        Array.isArray(result.opportunities) ? result.opportunities : []
+      setOpportunities(rows)
+    } catch (error) {
+      setOpportunitiesError(error.message || 'Could not connect to the backend')
+    } finally {
+      setOpportunitiesLoading(false)
+    }
+  }
+
+  const fetchSavedOpportunities = async () => {
+    const token = localStorage.getItem('token')
+    if (!token) {
+      setSavedItems(new Set())
+      setSavedOpportunities([])
+      setSavedLoading(false)
+      return
+    }
+
+    try {
+      setSavedLoading(true)
+      setSavedError('')
+      const response = await fetch(`${API_BASE}/api/bookmarks`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const result = await response.json()
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || 'Unable to load saved opportunities')
+      }
+
+      const rows = Array.isArray(result.savedOpportunities)
+        ? result.savedOpportunities
+        : []
+      setSavedOpportunities(rows)
+      setSavedItems(new Set(rows.map(item => String(item.opportunity_id))))
+    } catch (error) {
+      setSavedError(error.message || 'Could not load saved opportunities')
+    } finally {
+      setSavedLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchOpportunities()
+    fetchSavedOpportunities()
+  }, [])
+
+  const toggleSave = async (id) => {
+    const opportunityId = String(id)
+    const isDatabaseOpportunity = opportunities.some(row => String(row.id) === opportunityId)
+
+    // Keep the existing demo-only cards working; only real database opportunities
+    // are sent to the PostgreSQL bookmark API.
+    if (!isDatabaseOpportunity) {
+      setSavedItems(prev => {
+        const next = new Set(prev)
+        if (next.has(opportunityId)) next.delete(opportunityId)
+        else next.add(opportunityId)
+        return next
+      })
+      return
+    }
+
+    const token = localStorage.getItem('token')
+    if (!token) {
+      setBookmarkError('Please log in to bookmark an opportunity.')
+      return
+    }
+
+    if (savingIds.has(opportunityId)) return
+
+    const isCurrentlySaved = savedItems.has(opportunityId)
+    setBookmarkError('')
+    setSavingIds(prev => new Set([...prev, opportunityId]))
+
+    try {
+      const response = await fetch(`${API_BASE}/api/bookmarks/${encodeURIComponent(opportunityId)}`, {
+        method: isCurrentlySaved ? 'DELETE' : 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(isCurrentlySaved ? {} : { 'Content-Type': 'application/json' })
+        }
+      })
+      const result = await response.json()
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || 'Bookmark action failed')
+      }
+
+      setSavedItems(prev => {
+        const next = new Set(prev)
+        if (isCurrentlySaved) next.delete(opportunityId)
+        else next.add(opportunityId)
+        return next
+      })
+      await fetchSavedOpportunities()
+    } catch (error) {
+      setBookmarkError(error.message || 'Unable to update bookmark')
+    } finally {
+      setSavingIds(prev => {
+        const next = new Set(prev)
+        next.delete(opportunityId)
+        return next
+      })
+    }
   }
 
   return (
@@ -115,13 +251,13 @@ export default function Dashboard({ onNavigate }) {
                 className="w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs text-white"
                 style={{ background: 'linear-gradient(135deg, #FF2D78, #9C27F4)' }}
               >
-                PS
+                {userInitials}
               </div>
               <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-[#00E676] rounded-full border-2 border-[#08080F]" />
             </div>
             {sidebarOpen && (
               <div className="truncate">
-                <div className="text-xs font-bold text-white truncate">Priya Sharma</div>
+                <div className="text-xs font-bold text-white truncate">{userName}</div>
                 <div className="text-[10px] text-[#00E5FF] font-medium">96.4% Vector Match</div>
               </div>
             )}
@@ -185,7 +321,7 @@ export default function Dashboard({ onNavigate }) {
         {/* Bottom Logout Button */}
         <div className="p-3 border-t border-white/10 flex-shrink-0">
           <button
-            onClick={() => onNavigate && onNavigate('landing')}
+            onClick={handleLogout}
             className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-xs font-bold text-red-400 hover:bg-red-500/10 transition-colors ${
               sidebarOpen ? 'justify-start' : 'justify-center'
             }`}
@@ -341,7 +477,7 @@ export default function Dashboard({ onNavigate }) {
                   className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs text-white"
                   style={{ background: 'linear-gradient(135deg, #FF2D78, #9C27F4)' }}
                 >
-                  PS
+                  {userInitials}
                 </div>
                 <ChevronDown size={14} className="text-gray-400" />
               </button>
@@ -356,8 +492,8 @@ export default function Dashboard({ onNavigate }) {
                     style={{ background: '#0D0E1A' }}
                   >
                     <div className="p-2 border-b border-white/10 mb-2">
-                      <p className="text-xs font-bold text-white">Priya Sharma</p>
-                      <p className="text-[10px] text-gray-400">priya.sharma@iitd.ac.in</p>
+                      <p className="text-xs font-bold text-white">{userName}</p>
+                      <p className="text-[10px] text-gray-400">{userEmail}</p>
                       <span className="inline-block mt-1 text-[9px] font-bold text-[#00E676] bg-[#00E676]/10 px-2 py-0.5 rounded-full">
                         AI Verified Candidate
                       </span>
@@ -376,7 +512,7 @@ export default function Dashboard({ onNavigate }) {
                       <Settings size={14} /> Profile & Settings
                     </button>
                     <button
-                      onClick={() => onNavigate && onNavigate('landing')}
+                      onClick={handleLogout}
                       className="w-full text-left p-2 rounded-lg text-xs text-red-400 hover:bg-red-500/10 flex items-center gap-2 mt-1"
                     >
                       <LogOut size={14} /> Log Out
@@ -391,11 +527,15 @@ export default function Dashboard({ onNavigate }) {
         {/* ── DYNAMIC CONTENT CONTAINER (Offset by fixed top nav) ── */}
         <main className="flex-1 mt-16 p-4 sm:p-6 lg:p-8 space-y-8 bg-grid">
           {activeTab === 'overview' && (
-            <OverviewWidgets savedItems={savedItems} toggleSave={toggleSave} setActiveTab={setActiveTab} />
+            <OverviewWidgets savedItems={savedItems} toggleSave={toggleSave} setActiveTab={setActiveTab} userName={userName} />
           )}
 
           {activeTab === 'opportunities' && (
-            <OpportunitiesView savedItems={savedItems} toggleSave={toggleSave} />
+            <OpportunitiesView savedItems={savedItems} toggleSave={toggleSave} savingIds={savingIds} bookmarkError={bookmarkError} opportunities={opportunities} loading={opportunitiesLoading} error={opportunitiesError} onRefresh={fetchOpportunities} />
+          )}
+
+          {activeTab === 'saved-opportunities' && (
+            <SavedOpportunitiesView savedItems={savedItems} savedOpportunities={savedOpportunities} loading={savedLoading} error={savedError} toggleSave={toggleSave} savingIds={savingIds} bookmarkError={bookmarkError} onRefresh={fetchSavedOpportunities} />
           )}
 
           {activeTab === 'future-jobs' && (
@@ -458,7 +598,7 @@ export default function Dashboard({ onNavigate }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // WIDGETS SECTION (SRS 6.4: All Dashboard Widgets)
 // ─────────────────────────────────────────────────────────────────────────────
-function OverviewWidgets({ savedItems, toggleSave, setActiveTab }) {
+function OverviewWidgets({ savedItems, toggleSave, setActiveTab, userName }) {
   return (
     <div className="space-y-8">
       {/* ── WELCOME BANNER & TALENT SCORE ── */}
@@ -477,7 +617,7 @@ function OverviewWidgets({ savedItems, toggleSave, setActiveTab }) {
               AI Intelligence Active · Fresh Data Synced 4m ago
             </div>
             <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>
-              Welcome back, Priya! Here are your <span className="gradient-text">Future Opportunities</span>.
+              Welcome back, {userName.split(' ')[0]}! Here are your <span className="gradient-text">Future Opportunities</span>.
             </h2>
             <p className="text-xs sm:text-sm text-gray-300 mt-2 max-w-2xl leading-relaxed">
               Your profile vector was benchmarked across <strong>500,000+ industry signals</strong>. You are matching <strong>140+ high-growth roles</strong>, 3 upcoming campus hackathons, and 8 GeM tenders.
@@ -844,18 +984,32 @@ function OverviewWidgets({ savedItems, toggleSave, setActiveTab }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // VIEW 1: OPPORTUNITIES (All categories filterable)
 // ─────────────────────────────────────────────────────────────────────────────
-function OpportunitiesView({ savedItems, toggleSave }) {
+function OpportunitiesView({ savedItems, toggleSave, savingIds, bookmarkError, opportunities, loading, error, onRefresh }) {
   const [filter, setFilter] = useState('all')
 
-  const items = [
-    { id: 'opp-1', title: 'Generative AI & LLM Systems Engineer', company: 'Google DeepMind', cat: 'jobs', location: 'Bengaluru · Hybrid', stipend: '₹28 - 42 LPA', match: 96, deadline: '4 Days Left', tags: ['PyTorch', 'Transformers', 'FastAPI'] },
-    { id: 'opp-2', title: 'Computer Vision & Multi-Modal Intern', company: 'Microsoft Research India', cat: 'internships', location: 'Hyderabad · Remote', stipend: '₹1.2L / mo', match: 91, deadline: '10 Days Left', tags: ['Python', 'CUDA', 'Diffusion'] },
-    { id: 'opp-3', title: 'Karnataka State AI Data Pipeline', company: 'Govt of Karnataka (GeM)', cat: 'tenders', location: 'Bengaluru', stipend: '₹45L Contract', match: 88, deadline: '8 Days Left', tags: ['GeM', 'PostgreSQL', 'Docker'] },
-    { id: 'opp-4', title: 'Campus Placement: Software Engineer', company: 'Amazon Web Services', cat: 'placements', location: 'Hyderabad', stipend: '₹32 LPA', match: 93, deadline: '2 Days Left', tags: ['Java', 'Cloud', 'Algorithms'] },
-    { id: 'opp-5', title: 'Global Autonomous Agent Hackathon', company: 'Anthropic Ecosystem', cat: 'hackathons', location: 'Online', stipend: '$120,000 Prizes', match: 97, deadline: '3 Days Left', tags: ['Agents', 'Tool Calling', 'TypeScript'] }
-  ]
+  const normalizeCategory = (value = '') => {
+    const type = String(value).toLowerCase()
+    if (type.includes('intern')) return 'internships'
+    if (type.includes('hack')) return 'hackathons'
+    if (type.includes('tender') || type.includes('government')) return 'tenders'
+    if (type.includes('placement') || type.includes('full-time') || type.includes('job')) return 'jobs'
+    return type || 'other'
+  }
 
-  const filtered = filter === 'all' ? items : items.filter(i => i.cat === filter)
+  const items = opportunities.map(row => ({
+    id: String(row.id),
+    title: row.title || 'Untitled opportunity',
+    company: row.organization || row.company || 'Organization not specified',
+    cat: normalizeCategory(row.type || row.category),
+    location: row.location || 'Location not specified',
+    stipend: row.stipend || row.salary || row.compensation || 'Not specified',
+    description: row.description || '',
+    deadline: row.deadline ? new Date(row.deadline).toLocaleDateString() : 'Check details',
+    tags: Array.isArray(row.skills) ? row.skills : Array.isArray(row.tags) ? row.tags : [],
+    applyUrl: row.application_url || row.apply_url || row.url || ''
+  }))
+
+  const filtered = filter === 'all' ? items : items.filter(item => item.cat === filter)
 
   return (
     <div className="space-y-6">
@@ -864,71 +1018,137 @@ function OpportunitiesView({ savedItems, toggleSave }) {
           <h2 className="text-xl sm:text-2xl font-black text-white" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>
             Opportunity Universe Matrix
           </h2>
-          <p className="text-xs text-gray-400">Showing {filtered.length} verified opportunities matched to your talent vector</p>
+          <p className="text-xs text-gray-400">{filtered.length} approved opportunities available</p>
         </div>
-
-        {/* Category Filters */}
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 items-center">
           {['all', 'jobs', 'internships', 'hackathons', 'tenders', 'placements'].map(f => (
-            <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-all ${
-                filter === f
-                  ? 'bg-gradient-to-r from-[#FF2D78] to-[#9C27F4] text-white shadow-md'
-                  : 'glass text-gray-400 hover:text-white'
-              }`}
-            >
+            <button key={f} onClick={() => setFilter(f)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-all ${filter === f ? 'bg-gradient-to-r from-[#FF2D78] to-[#9C27F4] text-white shadow-md' : 'glass text-gray-400 hover:text-white'}`}>
               {f}
             </button>
           ))}
+          <button onClick={onRefresh} className="px-3 py-1.5 rounded-xl text-xs font-bold glass text-[#00E5FF] hover:text-white">Refresh</button>
         </div>
       </div>
+
+      {loading && <div className="p-8 text-center text-sm text-gray-400 glass rounded-2xl">Loading opportunities from Skills Pulse...</div>}
+      {!loading && error && <div className="p-5 rounded-2xl border border-red-500/30 bg-red-500/10 text-sm text-red-300">{error}. Make sure the backend is running at http://localhost:5000.</div>}
+      {bookmarkError && <div className="p-3 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-300">{bookmarkError}</div>}
+      {!loading && !error && filtered.length === 0 && (
+        <div className="p-8 text-center glass rounded-2xl border border-white/10">
+          <Briefcase size={28} className="mx-auto mb-3 text-gray-500" />
+          <p className="text-white font-semibold">No approved opportunities found</p>
+          <p className="text-xs text-gray-400 mt-1">Approved opportunities created by the admin will appear here.</p>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {filtered.map(item => (
           <div key={item.id} className="p-5 rounded-3xl glass border border-white/10 space-y-3 relative overflow-hidden hover:border-[#FF2D78]/40 transition-all">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-black uppercase tracking-wider text-[#FF2D78] bg-[#FF2D78]/10 px-2.5 py-1 rounded-full border border-[#FF2D78]/30">
-                {item.cat}
-              </span>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-[#00E676] bg-[#00E676]/10 px-2 py-0.5 rounded-full">{item.match}% Match</span>
-                <button onClick={() => toggleSave(item.id)} className="text-gray-400 hover:text-white">
-                  <Bookmark size={16} fill={savedItems.has(item.id) ? '#FF2D78' : 'none'} color={savedItems.has(item.id) ? '#FF2D78' : 'currentColor'} />
-                </button>
-              </div>
+              <span className="text-[10px] font-black uppercase tracking-wider text-[#FF2D78] bg-[#FF2D78]/10 px-2.5 py-1 rounded-full border border-[#FF2D78]/30">{item.cat}</span>
+              <button onClick={() => toggleSave(item.id)} disabled={savingIds?.has(item.id)} className="text-gray-400 hover:text-white disabled:opacity-50" title={savedItems.has(item.id) ? 'Remove saved item' : 'Save opportunity'}>
+                <Bookmark size={17} fill={savedItems.has(item.id) ? '#FF2D78' : 'none'} color={savedItems.has(item.id) ? '#FF2D78' : 'currentColor'} />
+              </button>
             </div>
-
-            <h3 className="text-base font-bold text-white hover:text-[#00E5FF] cursor-pointer transition-colors">
-              {item.title}
-            </h3>
-
-            <div className="text-xs text-gray-300 flex items-center justify-between">
+            <h3 className="text-base font-bold text-white">{item.title}</h3>
+            <div className="text-xs text-gray-300 flex items-center justify-between gap-2">
               <span className="font-semibold text-white">{item.company}</span>
               <span className="text-[#00E676] font-bold">{item.stipend}</span>
             </div>
-
             <div className="flex items-center gap-3 text-[11px] text-gray-400">
               <span className="flex items-center gap-1"><MapPin size={11} /> {item.location}</span>
               <span className="flex items-center gap-1"><Clock size={11} /> {item.deadline}</span>
             </div>
-
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {item.tags.map(t => (
-                <span key={t} className="text-[10px] px-2 py-0.5 rounded-md glass text-gray-300 border border-white/5">{t}</span>
-              ))}
-            </div>
-
+            {item.description && <p className="text-xs text-gray-400 leading-relaxed">{item.description}</p>}
+            {item.tags.length > 0 && <div className="flex flex-wrap gap-1.5 pt-1">{item.tags.map((tag, index) => <span key={`${tag}-${index}`} className="text-[10px] px-2 py-0.5 rounded-md glass text-gray-300 border border-white/5">{tag}</span>)}</div>}
             <div className="pt-3 border-t border-white/10 flex items-center justify-between">
-              <span className="text-[11px] text-gray-400">Eligibility: Verified</span>
-              <button className="px-4 py-2 rounded-xl text-xs font-bold text-white shadow-md" style={{ background: 'linear-gradient(135deg, #FF2D78, #9C27F4)' }}>
-                Apply with Profile
-              </button>
+              <span className="text-[11px] text-gray-400">Status: Approved</span>
+              {item.applyUrl ? <a href={item.applyUrl} target="_blank" rel="noreferrer" className="px-4 py-2 rounded-xl text-xs font-bold text-white shadow-md" style={{ background: 'linear-gradient(135deg, #FF2D78, #9C27F4)' }}>Apply Now <ExternalLink size={12} className="inline ml-1" /></a> : <span className="text-[11px] text-gray-500">Application details unavailable</span>}
             </div>
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SAVED OPPORTUNITIES (Loaded from PostgreSQL)
+// ─────────────────────────────────────────────────────────────────────────────
+function SavedOpportunitiesView({ savedItems, savedOpportunities, loading, error, toggleSave, savingIds, bookmarkError, onRefresh }) {
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-black text-white" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>
+            Saved Opportunities
+          </h2>
+          <p className="text-xs text-gray-400">{savedOpportunities.length} opportunities bookmarked to your account</p>
+        </div>
+        <button onClick={onRefresh} className="px-3 py-2 rounded-xl text-xs font-bold glass text-[#00E5FF] hover:text-white">
+          Refresh Saved List
+        </button>
+      </div>
+
+      {bookmarkError && <div className="p-3 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-300">{bookmarkError}</div>}
+      {loading && <div className="p-8 text-center text-sm text-gray-400 glass rounded-2xl">Loading your saved opportunities...</div>}
+      {!loading && error && (
+        <div className="p-5 rounded-2xl border border-red-500/30 bg-red-500/10 text-sm text-red-300">
+          {error}. Check that the backend is running and that you are logged in.
+        </div>
+      )}
+      {!loading && !error && savedOpportunities.length === 0 && (
+        <div className="p-10 text-center glass rounded-2xl border border-white/10">
+          <Bookmark size={30} className="mx-auto mb-3 text-gray-500" />
+          <p className="text-white font-semibold">No saved opportunities yet</p>
+          <p className="text-xs text-gray-400 mt-1">Open Opportunities and click the bookmark icon to save an opportunity.</p>
+        </div>
+      )}
+
+      {!loading && !error && savedOpportunities.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {savedOpportunities.map(item => {
+            const id = String(item.opportunity_id)
+            const applyUrl = item.application_link || item.application_url || item.apply_url || item.url || ''
+            return (
+              <div key={item.bookmark_id || id} className="p-5 rounded-3xl glass border border-white/10 space-y-3 hover:border-[#FF2D78]/40 transition-all">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-[#FF2D78] bg-[#FF2D78]/10 px-2.5 py-1 rounded-full border border-[#FF2D78]/30">
+                    {item.type || 'Opportunity'}
+                  </span>
+                  <button
+                    onClick={() => toggleSave(id)}
+                    disabled={savingIds?.has(id)}
+                    className="text-[#FF2D78] hover:text-white disabled:opacity-50"
+                    title="Remove bookmark"
+                  >
+                    <Bookmark size={17} fill={savedItems.has(id) ? '#FF2D78' : 'none'} color="#FF2D78" />
+                  </button>
+                </div>
+                <h3 className="text-base font-bold text-white">{item.title || 'Untitled opportunity'}</h3>
+                <div className="text-xs text-gray-300 flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">{item.organization || item.company || 'Organization not specified'}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-gray-400">
+                  {item.location && <span className="flex items-center gap-1"><MapPin size={11} /> {item.location}</span>}
+                  {item.deadline && <span className="flex items-center gap-1"><Clock size={11} /> {new Date(item.deadline).toLocaleDateString()}</span>}
+                </div>
+                {item.description && <p className="text-xs text-gray-400 leading-relaxed">{item.description}</p>}
+                <div className="pt-3 border-t border-white/10 flex items-center justify-between">
+                  <span className="text-[11px] text-[#00E676]">Saved to your account</span>
+                  {applyUrl ? (
+                    <a href={applyUrl} target="_blank" rel="noreferrer" className="px-4 py-2 rounded-xl text-xs font-bold text-white" style={{ background: 'linear-gradient(135deg, #FF2D78, #9C27F4)' }}>
+                      Apply Now <ExternalLink size={12} className="inline ml-1" />
+                    </a>
+                  ) : <span className="text-[11px] text-gray-500">Application link unavailable</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
